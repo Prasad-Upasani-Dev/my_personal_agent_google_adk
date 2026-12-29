@@ -1,3 +1,5 @@
 .env
 .adk/
 __pycache__
+desk_credentials.json
+token.json
