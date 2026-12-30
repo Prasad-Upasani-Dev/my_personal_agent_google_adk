@@ -1,135 +1,128 @@
 import datetime
-import os.path
-import json
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from google_auth_oauthlib.flow import InstalledAppFlow
-from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
+from ..services.calendar_services import get_calendar_service
+from ..utils.calendar_utils import normalize_event_details
 
-# If modifying these scopes, delete the file token.json.
-SCOPES = ["https://www.googleapis.com/auth/calendar.readonly"]
-
-
-def get_events(start_date, end_date) -> list:
+def get_events(start_date: str, end_date: str) -> list[dict]:
     """
-        Get a list of dictionaries of calendar event details between start and end dates
+    Retrieve calendar events within an inclusive date range.
 
-        Args:
-        start_date (str): Start date in "YYYY-MM-DD" format
-        end_date (str): End date in "YYYY-MM-DD" format
+    Args:
+        start_date: Start date in YYYY-MM-DD format.
+        end_date: End date in YYYY-MM-DD format.
 
-        Returns:
-        list: List of dictionaries representing calendar events between start and end dates
+    Returns:
+        List of normalized calendar event dictionaries.
+
+    Raises:
+        ValueError: Invalid dates or date range.
+        RuntimeError: Calendar API request failure.
     """
 
-    creds = None
-    # The file token.json stores the user's access and refresh tokens, and is
-    # created automatically when the authorization flow completes for the first
-    # time.
-    if os.path.exists("token.json"):
-        creds = Credentials.from_authorized_user_file("token.json", SCOPES)
-    # If there are no (valid) credentials available, let the user log in.
-    if not creds or not creds.valid:
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-        else:
-            flow = InstalledAppFlow.from_client_secrets_file(
-                "desk_credentials.json", SCOPES
-            )
-            creds = flow.run_local_server(port=0)
-        # Save the credentials for the next run
-        with open("token.json", "w") as token:
-            token.write(creds.to_json())
+    # 1. Validate input
+    if not isinstance(start_date, str) or not start_date.strip():
+        raise ValueError("A valid start date must be provided.")
 
-    events = []
+    if not isinstance(end_date, str) or not end_date.strip():
+        raise ValueError("A valid end date must be provided.")
+
     try:
-        service = build("calendar", "v3", credentials=creds)
+        start = datetime.date.fromisoformat(start_date)
+        end = datetime.date.fromisoformat(end_date)
+    except ValueError as error:
+        raise ValueError(
+            "Dates must use the YYYY-MM-DD format."
+        ) from error
 
-        # Call the Calendar API, filtering to the requested date range
-        time_min = datetime.datetime.strptime(start_date, "%Y-%m-%d").replace(
-            tzinfo=datetime.timezone.utc
-        ).isoformat()
-        time_max = datetime.datetime.strptime(end_date, "%Y-%m-%d").replace(
-            tzinfo=datetime.timezone.utc
-        ).isoformat()
-        print(f"Getting events between {start_date} and {end_date}")
+    if start_date != start.isoformat() or end_date != end.isoformat():
+        raise ValueError("Dates must use the YYYY-MM-DD format.")
+
+    if end < start:
+        raise ValueError("End date cannot be earlier than start date.")
+
+    # 2. Get service
+    service = get_calendar_service()
+
+    # 3. Prepare date range
+    time_min = datetime.datetime.combine(
+        start,
+        datetime.time.min,
+        tzinfo=datetime.timezone.utc
+    ).isoformat()
+
+    time_max = datetime.datetime.combine(
+        end + datetime.timedelta(days=1),
+        datetime.time.min,
+        tzinfo=datetime.timezone.utc
+    ).isoformat()
+
+    # 4. Retrieve events
+    try:
         events_result = (
-            service.events().list(
+            service.events()
+            .list(
                 calendarId="primary",
                 timeMin=time_min,
                 timeMax=time_max,
                 singleEvents=True,
                 orderBy="startTime",
-            ).execute()
-        )
-        events = events_result.get("items", [])
-
-        if not events:
-            print("No events found in the given date range.")
-            return []
-
-    except HttpError as error:
-        print(f"Cannot get events: {error}")
-        return []
-    
-    event_names = [event.get("summary") for event in events]
-
-    return event_names
-
-
-
-def get_event_details(event_id:str) -> dict:
-    """
-        Get a dictionary of relevant details for a single calendar event
-
-        Args:
-        event_id (str): The ID of the calendar event
-
-        Returns:
-        dict: Dictionary containing relevant details of the event
-    """
-    creds = None
-    # The file token.json stores the user's access and refresh tokens, and is
-    # created automatically when the authorization flow completes for the first
-    # time.
-    if os.path.exists("token.json"):
-        creds = Credentials.from_authorized_user_file("token.json", SCOPES)
-    # If there are no (valid) credentials available, let the user log in.
-    if not creds or not creds.valid:
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-        else:
-            flow = InstalledAppFlow.from_client_secrets_file(
-                "desk_credentials.json", SCOPES
             )
-            creds = flow.run_local_server(port=0)
-        # Save the credentials for the next run
-        with open("token.json", "w") as token:
-            token.write(creds.to_json())
-
-    try:
-        service = build("calendar", "v3", credentials=creds)
-        event = service.events().get(calendarId="primary", eventId=event_id).execute()
-
-        if not event:
-            print("Event not found!")
-            return {}
+            .execute()
+        )
 
     except HttpError as error:
-        print(f"Cannot get event details: {error}")
-        return {}
+        raise RuntimeError(
+            "Unable to retrieve Google Calendar events."
+        ) from error
 
-    event_details = {
-        "id": event.get("id"),
-        "summary": event.get("summary"),
-        "start": event.get("start"),
-        "end": event.get("end"),
-        "location": event.get("location"),
-        "description": event.get("description"),
-    }
+    # 5. Normalize events
+    events = events_result.get("items", [])
 
-    return event_details
+    return [normalize_event_details(event) for event in events]
+
+
+def get_event_details(event_id: str) -> dict:
+    """
+    Retrieve relevant details for a single Google Calendar event.
+
+    Args:
+        event_id: Google Calendar event ID.
+
+    Returns:
+        Dictionary containing normalized event details.
+
+    Raises:
+        ValueError: If the event ID is invalid or the event is not found.
+        RuntimeError: If the Calendar API request fails.
+    """
+
+    # 1. Validate input
+    if not isinstance(event_id, str) or not event_id.strip():
+        raise ValueError("A valid event ID must be provided.")
+
+    event_id = event_id.strip()
+
+    # 2. Get authenticated service
+    service = get_calendar_service()
+
+    # 3. Retrieve event
+    try:
+        event = (
+            service.events()
+            .get(calendarId="primary", eventId=event_id)
+            .execute()
+        )
+
+    except HttpError as error:
+        if error.resp.status == 404:
+            raise ValueError("Calendar event not found.") from error
+
+        raise RuntimeError(
+            "Unable to retrieve Google Calendar event details."
+        ) from error
+
+    # 4. Normalize response
+    return normalize_event_details(event)
 
 # events = get_events("2026-12-01", "2026-12-28")
 # print(events)
